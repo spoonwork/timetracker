@@ -199,7 +199,7 @@ class NotesActivity : Activity() {
         val list = all.keys().asSequence().mapNotNull { k -> all.optJSONObject(k)?.let { k to it } }
             .filter { q.isEmpty() || it.second.optString("text").contains(q, ignoreCase = true) }
             .sortedWith(compareByDescending<Pair<String, JSONObject>> { it.second.optBoolean("fav") }
-                .thenByDescending { it.second.optLong("updated", it.second.optLong("created", 0)) })
+                .thenByDescending { it.second.optLong("created", it.second.optLong("updated", 0)) })   // 새로 만든 메모가 위 (PC 목록과 같게)
             .toList()
         if (list.isEmpty()) {
             colL.addView(TextView(this).apply {

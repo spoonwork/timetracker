@@ -42,6 +42,54 @@ function setupAppDataSheet() {
   return sheet;
 }
 
+// =============== 앱데이터 한 칸 5만 자 한계 → 길면 여러 줄로 ===============
+// [키, 앞부분] + [키#2, '~조각'] + [키#3, '~조각'] … · 읽을 때 다시 합침 (폰·PC·웹은 합쳐진 값만 봄)
+// 조각 앞 '~'는 시트가 숫자·날짜·수식으로 바꾸지 않게 (읽을 때 뺌) · 짧아지면 남는 조각 칸은 비움
+const APP_CHUNK = 45000;
+const APP_PART_RE = /^(.+)#(\d+)$/;
+
+/** getValues() 결과 → { rowOf: {줄 이름: 줄 번호}, raw: {키: 합친 값} } */
+function appRows(data) {
+  const rowOf = {}, cell = {};
+  for (let i = 1; i < data.length; i++) {
+    const name = data[i][0];
+    if (!name) continue;
+    rowOf[name] = i + 1;
+    cell[name] = data[i][1];
+  }
+  const raw = {};
+  Object.keys(cell).forEach(function (name) {
+    const m = APP_PART_RE.exec(name);
+    if (m && Object.prototype.hasOwnProperty.call(cell, m[1])) return;     // 이어지는 조각 (아래에서 합침)
+    let v = cell[name];
+    if (cell[name + '#2']) {
+      v = String(v);
+      for (let n = 2; cell[name + '#' + n]; n++) v += String(cell[name + '#' + n]).substring(1);
+    }
+    raw[name] = v;
+  });
+  return { rowOf: rowOf, raw: raw };
+}
+
+function parseAppVal(v) {
+  try { return JSON.parse(v); } catch (err) { return v; }
+}
+
+/** 키 하나 쓰기 (길면 나눠서) · rowOf는 새 줄이 생기면 같이 고침 */
+function writeAppVal(sheet, rowOf, key, str) {
+  str = String(str);
+  const parts = [];
+  for (let i = 0; i < str.length; i += APP_CHUNK) parts.push(str.substring(i, i + APP_CHUNK));
+  if (!parts.length) parts.push('');
+  parts.forEach(function (part, i) {
+    const name = i ? key + '#' + (i + 1) : key;
+    const v = i ? '~' + part : part;
+    if (rowOf[name]) sheet.getRange(rowOf[name], 2).setValue(v);
+    else { sheet.appendRow([name, v]); rowOf[name] = sheet.getLastRow(); }
+  });
+  for (let n = parts.length + 1; rowOf[key + '#' + n]; n++) sheet.getRange(rowOf[key + '#' + n], 2).setValue('');
+}
+
 // =============== GET (웹앱이 데이터 요청) ===============
 function doGet(e) {
   try {
@@ -80,19 +128,11 @@ function doGet(e) {
 
     // 앱 데이터 가져오기 (manualBlocks, todos, plans, see, markers)
     const appSheet = ss.getSheetByName(APP_DATA_SHEET);
-    const appData = appSheet ? appSheet.getDataRange().getValues() : [];
+    const appRaw = appRows(appSheet ? appSheet.getDataRange().getValues() : []).raw;     // 나눠 저장한 건 합쳐서
     const appDataObj = {};
-    for (let i = 1; i < appData.length; i++) {
-      const key = appData[i][0];
-      const val = appData[i][1];
-      if (key && val) {
-        try {
-          appDataObj[key] = JSON.parse(val);
-        } catch (e) {
-          appDataObj[key] = val;
-        }
-      }
-    }
+    Object.keys(appRaw).forEach(function (key) {
+      if (appRaw[key]) appDataObj[key] = parseAppVal(appRaw[key]);
+    });
 
     return makeJsonResponse({
       ok: true,
@@ -132,23 +172,8 @@ function doPost(e) {
       return makeJsonResponse({ ok: false, error: 'No key' });
     }
 
-    // 기존 키 찾기
-    const data = appSheet.getDataRange().getValues();
-    let foundRow = -1;
-    for (let i = 1; i < data.length; i++) {
-      if (data[i][0] === key) {
-        foundRow = i + 1;
-        break;
-      }
-    }
-
     const valueStr = typeof value === 'string' ? value : JSON.stringify(value);
-
-    if (foundRow > 0) {
-      appSheet.getRange(foundRow, 2).setValue(valueStr);
-    } else {
-      appSheet.appendRow([key, valueStr]);
-    }
+    writeAppVal(appSheet, appRows(appSheet.getDataRange().getValues()).rowOf, key, valueStr);     // 길면 나눠서
 
     return makeJsonResponse({ ok: true, saved: key });
   } catch (err) {
@@ -161,12 +186,9 @@ const WIDGET_DAY_START = 5;
 
 function readAppDataObj(ss) {
   const sheet = ss.getSheetByName(APP_DATA_SHEET);
-  const rows = sheet ? sheet.getDataRange().getValues() : [];
+  const raw = appRows(sheet ? sheet.getDataRange().getValues() : []).raw;
   const obj = {};
-  for (let i = 1; i < rows.length; i++) {
-    if (!rows[i][0] || !rows[i][1]) continue;
-    try { obj[rows[i][0]] = JSON.parse(rows[i][1]); } catch (err) { obj[rows[i][0]] = rows[i][1]; }
-  }
+  Object.keys(raw).forEach(function (k) { if (raw[k]) obj[k] = parseAppVal(raw[k]); });
   return obj;
 }
 
@@ -665,13 +687,9 @@ function applyWidgetOps(ss, appSheet, ops) {
   const lock = LockService.getScriptLock();
   lock.waitLock(20000);
   try {
-    const data = appSheet.getDataRange().getValues();
-    const rowOf = {}, app = {};
-    for (let i = 1; i < data.length; i++) {
-      if (!data[i][0]) continue;
-      rowOf[data[i][0]] = i + 1;
-      try { app[data[i][0]] = JSON.parse(data[i][1]); } catch (err) { app[data[i][0]] = data[i][1]; }
-    }
+    const rows = appRows(appSheet.getDataRange().getValues());     // 나눠 저장한 건 합쳐서
+    const rowOf = rows.rowOf, app = {};
+    Object.keys(rows.raw).forEach(function (k) { app[k] = parseAppVal(rows.raw[k]); });
     const changed = {};
     const obj = function (k) { if (!app[k] || typeof app[k] !== 'object') app[k] = {}; changed[k] = true; return app[k]; };
 
@@ -729,9 +747,7 @@ function applyWidgetOps(ss, appSheet, ops) {
     });
 
     Object.keys(changed).forEach(function (k) {
-      const v = JSON.stringify(app[k]);
-      if (rowOf[k]) appSheet.getRange(rowOf[k], 2).setValue(v);
-      else appSheet.appendRow([k, v]);
+      writeAppVal(appSheet, rowOf, k, JSON.stringify(app[k]));     // 5만 자 넘으면 여러 줄로
     });
     return { ok: true, changed: Object.keys(changed) };
   } finally {
