@@ -50,6 +50,11 @@ class NoteWidget : AppWidgetProvider() {
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
                 rv.setOnClickPendingIntent(R.id.nadd, PendingIntent.getActivity(
                     context, 41, add, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT))
+                // 맨 위 빈 줄 → 메모 앱 (타임트래커를 거치지 않고 바로)
+                val list = Intent(context, NotesActivity::class.java)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
+                rv.setOnClickPendingIntent(R.id.nhead, PendingIntent.getActivity(
+                    context, 42, list, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT))
                 mgr.updateAppWidget(id, rv)
             }
             mgr.notifyAppWidgetViewDataChanged(ids, R.id.nlist)
@@ -71,7 +76,7 @@ class NoteWidgetService : RemoteViewsService() {
             val all = Notes.cache(ctx)
             rows = all.keys().asSequence().mapNotNull { k -> all.optJSONObject(k)?.let { k to it } }
                 .sortedWith(compareByDescending<Pair<String, JSONObject>> { it.second.optBoolean("fav") }
-                    .thenByDescending { it.second.optLong("updated", it.second.optLong("created", 0)) })
+                    .thenByDescending { it.second.optLong("created", it.second.optLong("updated", 0)) })   // 새로 만든 메모가 위 (메모 앱과 같게)
                 .toList()
         }
 
